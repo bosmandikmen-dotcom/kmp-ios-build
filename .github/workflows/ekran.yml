@@ -1,0 +1,102 @@
+name: ekran
+
+# Builds the app, runs its tests, tours every screen on a simulator and links the device build.
+# The repository is public, so the pictures and videos are uploaded encrypted.
+on:
+  workflow_dispatch:
+    inputs:
+      ref:
+        description: branch of the source repo
+        default: pazar
+      runner:
+        description: macOS runner label
+        default: macos-15
+
+jobs:
+  app:
+    runs-on: ${{ inputs.runner }}
+    timeout-minutes: 170
+    env:
+      DERIVED: ${{ github.workspace }}/iosApp/build/DerivedData
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          repository: bosmandikmen-dotcom/Emresapp-srr-capture-lab
+          ref: ${{ inputs.ref }}
+          ssh-key: ${{ secrets.SOURCE_DEPLOY_KEY }}
+          persist-credentials: false
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: actions/cache@v4
+        with:
+          path: |
+            ~/.gradle/caches
+            ~/.gradle/wrapper
+            ~/.konan
+          key: kmp-${{ runner.os }}-${{ hashFiles('gradle/libs.versions.toml', '**/*.gradle.kts') }}
+          restore-keys: kmp-${{ runner.os }}-
+      - name: Build EmresShared.xcframework
+        run: |
+          chmod +x gradlew
+          ./gradlew --no-daemon -q :shared:assembleEmresSharedXCFramework > gradle.log 2>&1; S=$?
+          grep -E "^e: |What went wrong" -A3 gradle.log | sed -E 's#file:///Users/runner/work/[^/]+/[^/]+/##' | head -200
+          exit $S
+      - name: Generate the Xcode project
+        working-directory: iosApp
+        run: |
+          command -v xcodegen >/dev/null || brew install -q xcodegen
+          xcodegen generate --quiet
+          command -v pod >/dev/null || brew install -q cocoapods
+          pod install --silent
+      - name: Pick a simulator
+        run: |
+          UDID=$(xcrun simctl list devices available -j | jq -r '[.devices | to_entries[] | select(.key | test("iOS")) | .value[] | select(.name | test("^iPhone 1[67] Pro$"))][0].udid')
+          [ -n "$UDID" ] && [ "$UDID" != null ] || UDID=$(xcrun simctl list devices available -j | jq -r '[.devices | to_entries[] | select(.key | test("iOS")) | .value[] | select(.name | test("^iPhone"))][0].udid')
+          echo "SIM_UDID=$UDID" >> "$GITHUB_ENV"
+      - name: Build for the simulator
+        working-directory: iosApp
+        run: |
+          set -o pipefail
+          xcodebuild build-for-testing -workspace EmresApp.xcworkspace -scheme EmresApp -configuration Debug \
+            -destination "platform=iOS Simulator,id=$SIM_UDID" -derivedDataPath "$DERIVED" CODE_SIGNING_ALLOWED=NO -quiet > "$RUNNER_TEMP/sim.log" 2>&1; S=$?
+          grep -E "error:" "$RUNNER_TEMP/sim.log" | head -100; exit $S
+      - name: Tour the screens
+        working-directory: iosApp
+        continue-on-error: true
+        timeout-minutes: 30
+        run: |
+          chmod +x ci/sim-flows.sh
+          mkdir -p build/sim-flows
+          ci/sim-flows.sh "$DERIVED/Build/Products/Debug-iphonesimulator/EmresApp.app" build/sim-flows > build/sim-flows/log.txt 2>&1
+      - name: Tests
+        working-directory: iosApp
+        continue-on-error: true
+        timeout-minutes: 25
+        run: |
+          xcodebuild test-without-building -workspace EmresApp.xcworkspace -scheme EmresApp \
+            -destination "platform=iOS Simulator,id=$SIM_UDID" -derivedDataPath "$DERIVED" CODE_SIGNING_ALLOWED=NO > "$RUNNER_TEMP/test.log" 2>&1; S=$?
+          grep -E "Executed [0-9]+ test|error: -\[" "$RUNNER_TEMP/test.log" | head -60; exit $S
+      - name: Build for a device (unsigned)
+        if: always()
+        working-directory: iosApp
+        run: |
+          xcodebuild build -workspace EmresApp.xcworkspace -scheme EmresApp -configuration Release \
+            -destination 'generic/platform=iOS' -derivedDataPath "$DERIVED" CODE_SIGNING_ALLOWED=NO -quiet > "$RUNNER_TEMP/dev.log" 2>&1; S=$?
+          grep -E "error:" "$RUNNER_TEMP/dev.log" | head -100; exit $S
+      - name: Encrypt the pictures
+        if: always()
+        working-directory: iosApp
+        env:
+          PAROLA: ${{ secrets.ARTIFACT_PASS }}
+        run: |
+          mkdir -p build/sim-flows; cp "$RUNNER_TEMP"/*.log ../gradle.log build/sim-flows/ 2>/dev/null || true
+          tar -czf - -C build sim-flows | openssl enc -aes-256-cbc -pbkdf2 -salt -pass env:PAROLA -out ekran.enc
+          ls -la ekran.enc
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: ekran
+          path: iosApp/ekran.enc
+          retention-days: 3
