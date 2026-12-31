@@ -35,13 +35,16 @@ jobs:
             ~/.gradle/caches
             ~/.gradle/wrapper
             ~/.konan
+            !~/.gradle/caches/build-cache-1
           key: kmp-${{ runner.os }}-${{ hashFiles('gradle/libs.versions.toml', '**/*.gradle.kts') }}
           restore-keys: kmp-${{ runner.os }}-
       - name: Build EmresShared.xcframework
         run: |
           chmod +x gradlew
-          ./gradlew --no-daemon -q :shared:assembleEmresSharedXCFramework > gradle.log 2>&1; S=$?
-          grep -E "^e: |What went wrong" -A3 gradle.log | sed -E 's#file:///Users/runner/work/[^/]+/[^/]+/##' | head -200
+          # The code generator reads the native standard library, so the compiler is fetched by an earlier run.
+          ./gradlew --no-daemon -q :core:compileKotlinIosArm64 > gradle.log 2>&1 \
+            && ./gradlew --no-daemon -q :shared:assembleEmresSharedXCFramework >> gradle.log 2>&1; S=$?
+          grep -E "^e: |What went wrong" -A5 gradle.log | sed -E 's#file:///Users/runner/work/[^/]+/[^/]+/##' | head -200
           exit $S
       - name: Generate the Xcode project
         working-directory: iosApp
