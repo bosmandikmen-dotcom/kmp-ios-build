@@ -41,8 +41,8 @@ jobs:
       - name: Build EmresShared.xcframework
         run: |
           chmod +x gradlew
-          # The first run on a fresh machine fetches the compiler; the code generator only finds it on the next.
-          ./gradlew --no-daemon -q :data-core:kspKotlinIosArm64 > prime.log 2>&1 || true
+          # Compiling a small module fetches the native compiler; the code generator does not fetch it itself.
+          ./gradlew --no-daemon -q :strings-core:compileKotlinIosArm64 > gradle.log 2>&1
           ./gradlew --no-daemon -q :shared:assembleEmresSharedXCFramework >> gradle.log 2>&1; S=$?
           grep -E "^e: |What went wrong" -A5 gradle.log | sed -E 's#file:///Users/runner/work/[^/]+/[^/]+/##' | head -200
           exit $S
