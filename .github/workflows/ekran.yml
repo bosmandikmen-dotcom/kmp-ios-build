@@ -25,6 +25,14 @@ jobs:
           ref: ${{ inputs.ref }}
           ssh-key: ${{ secrets.SOURCE_DEPLOY_KEY }}
           persist-credentials: false
+      - uses: actions/checkout@v4
+        with:
+          repository: bosmandikmen-dotcom/Emresapp-srr-capture-lab
+          ref: harita-verisi
+          path: harita
+          ssh-key: ${{ secrets.SOURCE_DEPLOY_KEY }}
+          persist-credentials: false
+      - run: mkdir -p iosApp/LocalAssets && find harita/app -type f -exec cp {} iosApp/LocalAssets/ \; && rm -rf harita
       - uses: actions/setup-java@v4
         with:
           distribution: temurin

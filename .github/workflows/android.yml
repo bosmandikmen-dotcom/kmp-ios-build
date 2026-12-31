@@ -1,0 +1,84 @@
+name: android
+
+# Builds the phone trial, or runs the tests given, away from the owner's computer.
+# The repository is public: the app is uploaded encrypted and the logs carry no source.
+on:
+  workflow_dispatch:
+    inputs:
+      ref:
+        description: branch of the source repo
+        default: pazar
+      tests:
+        description: test filters, separated by spaces (empty = none)
+        default: ''
+
+env:
+  SUNUCU: ${{ secrets.SUNUCU_ADRES }}
+
+jobs:
+  apk:
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    steps: &hazirlik
+      - uses: actions/checkout@v4
+        with:
+          repository: bosmandikmen-dotcom/Emresapp-srr-capture-lab
+          ref: ${{ inputs.ref }}
+          ssh-key: ${{ secrets.SOURCE_DEPLOY_KEY }}
+          persist-credentials: false
+      - uses: actions/checkout@v4
+        with:
+          repository: bosmandikmen-dotcom/Emresapp-srr-capture-lab
+          ref: harita-verisi
+          path: harita
+          ssh-key: ${{ secrets.SOURCE_DEPLOY_KEY }}
+          persist-credentials: false
+      - run: cp -R harita/app/. app/ && rm -rf harita && chmod +x gradlew
+      - uses: actions/setup-java@v4
+        with: { distribution: temurin, java-version: '17' }
+      - uses: actions/setup-python@v5
+        with: { python-version: '3.13' }
+      - uses: actions/cache@v4
+        with:
+          path: |
+            ~/.gradle/caches
+            ~/.gradle/wrapper
+            !~/.gradle/caches/build-cache-1
+          key: and-${{ hashFiles('gradle/libs.versions.toml', '**/*.gradle.kts') }}-${{ github.job }}
+          restore-keys: and-${{ hashFiles('gradle/libs.versions.toml', '**/*.gradle.kts') }}
+      - name: Build
+        if: github.job == 'apk'
+        run: |
+          ./gradlew --no-daemon -q :app:assembleRelease -PpazarDeneme "-PsunucuAdres=$SUNUCU" > gradle.log 2>&1; S=$?
+          grep -E "^e: |What went wrong|Missing class" -A5 gradle.log | sed -E 's#file:///home/runner/work/[^/]+/[^/]+/##' | head -100
+          exit $S
+      - name: Tests
+        if: github.job == 'test'
+        env:
+          SECILEN: ${{ inputs.tests }}
+        run: |
+          A=(); for t in $SECILEN; do A+=(--tests "$t"); done
+          ./gradlew --no-daemon :app:testDebugUnitTest "-PdesignShots=$GITHUB_WORKSPACE/app/build/shots" "${A[@]}" > gradle.log 2>&1; S=$?
+          grep -E "^e: |FAILED|tests completed|BUILD|What went wrong" -A2 gradle.log | sed -E 's#file:///home/runner/work/[^/]+/[^/]+/##' | head -150
+          exit $S
+      - name: Encrypt
+        if: always()
+        env:
+          PAROLA: ${{ secrets.ARTIFACT_PASS }}
+        run: |
+          mkdir -p cikti; cp gradle.log cikti/ 2>/dev/null || true
+          cp app/build/outputs/apk/release/*.apk cikti/ 2>/dev/null || true
+          cp -R app/build/test-results/testDebugUnitTest cikti/sonuc 2>/dev/null || true
+          find app/build core/build ui-shared/build -name '*.png' -path '*shots*' -exec cp --parents {} cikti/ \; 2>/dev/null || true
+          tar -czf - cikti | openssl enc -aes-256-cbc -pbkdf2 -salt -pass env:PAROLA -out ${{ github.job }}.enc; ls -la ${{ github.job }}.enc
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: ${{ github.job }}
+          path: ${{ github.job }}.enc
+          retention-days: 3
+  test:
+    if: inputs.tests != ''
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    steps: *hazirlik
