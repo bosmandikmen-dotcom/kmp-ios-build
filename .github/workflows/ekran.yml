@@ -115,6 +115,16 @@ jobs:
           name: ekran
           path: iosApp/ekran.enc
           retention-days: 3
+      # The built app, so that the trial script alone can run again (tur.yml) without building.
+      - name: Encrypt the app
+        env:
+          PAROLA: ${{ secrets.ARTIFACT_PASS }}
+        run: tar -czf - -C "$DERIVED/Build/Products/Debug-iphonesimulator" EmresApp.app | openssl enc -aes-256-cbc -pbkdf2 -salt -pass env:PAROLA -out uygulama.enc
+      - uses: actions/upload-artifact@v4
+        with:
+          name: uygulama
+          path: uygulama.enc
+          retention-days: 3
 
   device:
     runs-on: ${{ inputs.runner }}

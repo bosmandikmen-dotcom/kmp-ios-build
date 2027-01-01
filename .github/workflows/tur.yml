@@ -1,0 +1,72 @@
+name: tur
+
+# Runs the simulator trial again with an app an earlier `ekran` run built. Pictures are uploaded encrypted.
+on:
+  workflow_dispatch:
+    inputs:
+      run:
+        description: the ekran run whose app is used
+        required: true
+      ref:
+        description: branch of the source repo (the trial script)
+        default: pazar
+      day_only:
+        description: only the working day (offers, route, live view)
+        default: '1'
+      runner:
+        default: macos-15
+
+jobs:
+  app:
+    runs-on: ${{ inputs.runner }}
+    timeout-minutes: 45
+    permissions:
+      actions: read
+    env:
+      PAROLA: ${{ secrets.ARTIFACT_PASS }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          repository: bosmandikmen-dotcom/Emresapp-srr-capture-lab
+          ref: ${{ inputs.ref }}
+          ssh-key: ${{ secrets.SOURCE_DEPLOY_KEY }}
+          persist-credentials: false
+      - uses: actions/checkout@v4
+        with:
+          repository: bosmandikmen-dotcom/Emresapp-srr-capture-lab
+          ref: harita-verisi
+          path: harita
+          sparse-checkout: sinama
+          ssh-key: ${{ secrets.SOURCE_DEPLOY_KEY }}
+          persist-credentials: false
+      - uses: actions/download-artifact@v4
+        with:
+          name: uygulama
+          run-id: ${{ inputs.run }}
+          github-token: ${{ github.token }}
+      - run: |
+          cp -R harita/sinama "$RUNNER_TEMP/sinama"; rm -rf harita
+          openssl enc -d -aes-256-cbc -pbkdf2 -pass env:PAROLA -in uygulama.enc | tar -xzf - -C "$RUNNER_TEMP"
+          UDID=$(xcrun simctl list devices available -j | jq -r '[.devices | to_entries[] | select(.key | test("iOS")) | .value[] | select(.name | test("^iPhone 1[67] Pro$"))][0].udid')
+          echo "SIM_UDID=$UDID" >> "$GITHUB_ENV"
+      - name: Trial
+        continue-on-error: true
+        timeout-minutes: 35
+        working-directory: iosApp
+        env:
+          DAY_ONLY: ${{ inputs.day_only }}
+        run: |
+          [ "$DAY_ONLY" = 1 ] || unset DAY_ONLY
+          export SERVER_CASES="$RUNNER_TEMP/sinama"
+          mkdir -p build/sim-flows; chmod +x ci/sim-flows.sh
+          ci/sim-flows.sh "$RUNNER_TEMP/EmresApp.app" build/sim-flows > build/sim-flows/log.txt 2>&1
+      - name: Encrypt the pictures
+        if: always()
+        working-directory: iosApp
+        run: tar -czf - -C build sim-flows | openssl enc -aes-256-cbc -pbkdf2 -salt -pass env:PAROLA -out ekran.enc
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: ekran
+          path: iosApp/ekran.enc
+          retention-days: 3
