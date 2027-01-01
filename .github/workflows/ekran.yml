@@ -32,7 +32,7 @@ jobs:
           path: harita
           ssh-key: ${{ secrets.SOURCE_DEPLOY_KEY }}
           persist-credentials: false
-      - run: mkdir -p iosApp/LocalAssets && find harita/app -type f -exec cp {} iosApp/LocalAssets/ \; && rm -rf harita
+      - run: mkdir -p iosApp/LocalAssets && find harita/app -type f -exec cp {} iosApp/LocalAssets/ \; && cp -R harita/sinama "$RUNNER_TEMP/sinama" && rm -rf harita
       - uses: actions/setup-java@v4
         with:
           distribution: temurin
@@ -74,7 +74,7 @@ jobs:
         working-directory: iosApp
         run: |
           xcodebuild build -workspace EmresApp.xcworkspace -scheme EmresApp -configuration Debug \
-            -destination "platform=iOS Simulator,id=$SIM_UDID" -derivedDataPath "$DERIVED" CODE_SIGNING_ALLOWED=NO > "$RUNNER_TEMP/sim.log" 2>&1; S=$?
+            -destination "platform=iOS Simulator,id=$SIM_UDID" -derivedDataPath "$DERIVED" CODE_SIGNING_ALLOWED=NO SUNUCU_ADRES=http://localhost:8871 > "$RUNNER_TEMP/sim.log" 2>&1; S=$?
           grep -E "error:|Undefined|ld: [^w]|FAILED" "$RUNNER_TEMP/sim.log" | head -60; exit $S
       - name: Tour the screens
         working-directory: iosApp
@@ -83,6 +83,7 @@ jobs:
         run: |
           chmod +x ci/sim-flows.sh
           mkdir -p build/sim-flows
+          export SERVER_CASES="$RUNNER_TEMP/sinama"
           ci/sim-flows.sh "$DERIVED/Build/Products/Debug-iphonesimulator/EmresApp.app" build/sim-flows > build/sim-flows/log.txt 2>&1
       - name: Build the tests
         working-directory: iosApp
