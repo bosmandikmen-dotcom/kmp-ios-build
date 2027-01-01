@@ -15,6 +15,108 @@ on:
 jobs:
   app:
     runs-on: ${{ inputs.runner }}
+    timeout-minutes: 120
+    env:
+      DERIVED: ${{ github.workspace }}/iosApp/build/DerivedData
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          repository: bosmandikmen-dotcom/Emresapp-srr-capture-lab
+          ref: ${{ inputs.ref }}
+          ssh-key: ${{ secrets.SOURCE_DEPLOY_KEY }}
+          persist-credentials: false
+      - uses: actions/checkout@v4
+        with:
+          repository: bosmandikmen-dotcom/Emresapp-srr-capture-lab
+          ref: harita-verisi
+          path: harita
+          ssh-key: ${{ secrets.SOURCE_DEPLOY_KEY }}
+          persist-credentials: false
+      - run: mkdir -p iosApp/LocalAssets && find harita/app -type f -exec cp {} iosApp/LocalAssets/ \; && rm -rf harita
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: actions/cache@v4
+        with:
+          path: |
+            ~/.gradle/caches
+            ~/.gradle/wrapper
+            ~/.konan
+            !~/.gradle/caches/build-cache-1
+          key: kmp-sim-${{ runner.os }}-${{ hashFiles('gradle/libs.versions.toml', '**/*.gradle.kts') }}
+          restore-keys: |
+            kmp-sim-${{ runner.os }}-
+            kmp-${{ runner.os }}-
+      # Only the one framework this job links; the Gradle task for all four takes two hours on this runner.
+      - name: Build EmresShared
+        run: |
+          chmod +x gradlew
+          ./gradlew --no-daemon -q :strings-core:compileKotlinIosArm64 > gradle.log 2>&1
+          ./gradlew --no-daemon -q :shared:linkDebugFrameworkIosSimulatorArm64 >> gradle.log 2>&1; S=$?
+          grep -E "^e: |What went wrong" -A5 gradle.log | sed -E 's#file:///Users/runner/work/[^/]+/[^/]+/##' | head -200
+          [ $S = 0 ] || exit $S
+          mkdir -p shared/build/XCFrameworks/release
+          xcodebuild -create-xcframework -framework shared/build/bin/iosSimulatorArm64/debugFramework/EmresShared.framework -output shared/build/XCFrameworks/release/EmresShared.xcframework
+      - name: Generate the Xcode project
+        working-directory: iosApp
+        run: |
+          command -v xcodegen >/dev/null || brew install -q xcodegen
+          xcodegen generate --quiet
+          command -v pod >/dev/null || brew install -q cocoapods
+          pod install --silent
+      - name: Pick a simulator
+        run: |
+          UDID=$(xcrun simctl list devices available -j | jq -r '[.devices | to_entries[] | select(.key | test("iOS")) | .value[] | select(.name | test("^iPhone 1[67] Pro$"))][0].udid')
+          [ -n "$UDID" ] && [ "$UDID" != null ] || UDID=$(xcrun simctl list devices available -j | jq -r '[.devices | to_entries[] | select(.key | test("iOS")) | .value[] | select(.name | test("^iPhone"))][0].udid')
+          echo "SIM_UDID=$UDID" >> "$GITHUB_ENV"
+      - name: Build for the simulator
+        working-directory: iosApp
+        run: |
+          xcodebuild build -workspace EmresApp.xcworkspace -scheme EmresApp -configuration Debug \
+            -destination "platform=iOS Simulator,id=$SIM_UDID" -derivedDataPath "$DERIVED" CODE_SIGNING_ALLOWED=NO > "$RUNNER_TEMP/sim.log" 2>&1; S=$?
+          grep -E "error:|Undefined|ld: [^w]|FAILED" "$RUNNER_TEMP/sim.log" | head -60; exit $S
+      - name: Tour the screens
+        working-directory: iosApp
+        continue-on-error: true
+        timeout-minutes: 30
+        run: |
+          chmod +x ci/sim-flows.sh
+          mkdir -p build/sim-flows
+          ci/sim-flows.sh "$DERIVED/Build/Products/Debug-iphonesimulator/EmresApp.app" build/sim-flows > build/sim-flows/log.txt 2>&1
+      - name: Build the tests
+        working-directory: iosApp
+        continue-on-error: true
+        run: |
+          xcodebuild build-for-testing -workspace EmresApp.xcworkspace -scheme EmresApp -configuration Debug \
+            -destination "platform=iOS Simulator,id=$SIM_UDID" -derivedDataPath "$DERIVED" CODE_SIGNING_ALLOWED=NO > "$RUNNER_TEMP/testbuild.log" 2>&1; S=$?
+          grep -E "error:|Undefined|ld: [^w]|FAILED|\(.* failures?\)" -A3 "$RUNNER_TEMP/testbuild.log" | head -60; exit $S
+      - name: Tests
+        working-directory: iosApp
+        continue-on-error: true
+        timeout-minutes: 25
+        run: |
+          xcodebuild test-without-building -workspace EmresApp.xcworkspace -scheme EmresApp \
+            -destination "platform=iOS Simulator,id=$SIM_UDID" -derivedDataPath "$DERIVED" CODE_SIGNING_ALLOWED=NO > "$RUNNER_TEMP/test.log" 2>&1; S=$?
+          grep -E "Executed [0-9]+ test|error: -\[" "$RUNNER_TEMP/test.log" | head -60; exit $S
+      - name: Encrypt the pictures
+        if: always()
+        working-directory: iosApp
+        env:
+          PAROLA: ${{ secrets.ARTIFACT_PASS }}
+        run: |
+          mkdir -p build/sim-flows; cp "$RUNNER_TEMP"/*.log ../gradle.log build/sim-flows/ 2>/dev/null || true
+          tar -czf - -C build sim-flows | openssl enc -aes-256-cbc -pbkdf2 -salt -pass env:PAROLA -out ekran.enc
+          ls -la ekran.enc
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: ekran
+          path: iosApp/ekran.enc
+          retention-days: 3
+
+  device:
+    runs-on: ${{ inputs.runner }}
     timeout-minutes: 170
     env:
       DERIVED: ${{ github.workspace }}/iosApp/build/DerivedData
@@ -44,16 +146,20 @@ jobs:
             ~/.gradle/wrapper
             ~/.konan
             !~/.gradle/caches/build-cache-1
-          key: kmp-${{ runner.os }}-${{ hashFiles('gradle/libs.versions.toml', '**/*.gradle.kts') }}
-          restore-keys: kmp-${{ runner.os }}-
-      - name: Build EmresShared.xcframework
+          key: kmp-dev-${{ runner.os }}-${{ hashFiles('gradle/libs.versions.toml', '**/*.gradle.kts') }}
+          restore-keys: |
+            kmp-dev-${{ runner.os }}-
+            kmp-${{ runner.os }}-
+      # Only the one framework this job links; the Gradle task for all four takes two hours on this runner.
+      - name: Build EmresShared
         run: |
           chmod +x gradlew
-          # Compiling a small module fetches the native compiler; the code generator does not fetch it itself.
           ./gradlew --no-daemon -q :strings-core:compileKotlinIosArm64 > gradle.log 2>&1
-          ./gradlew --no-daemon -q :shared:assembleEmresSharedXCFramework >> gradle.log 2>&1; S=$?
+          ./gradlew --no-daemon -q :shared:linkReleaseFrameworkIosArm64 >> gradle.log 2>&1; S=$?
           grep -E "^e: |What went wrong" -A5 gradle.log | sed -E 's#file:///Users/runner/work/[^/]+/[^/]+/##' | head -200
-          exit $S
+          [ $S = 0 ] || exit $S
+          mkdir -p shared/build/XCFrameworks/release
+          xcodebuild -create-xcframework -framework shared/build/bin/iosArm64/releaseFramework/EmresShared.framework -output shared/build/XCFrameworks/release/EmresShared.xcframework
       - name: Generate the Xcode project
         working-directory: iosApp
         run: |
@@ -61,41 +167,12 @@ jobs:
           xcodegen generate --quiet
           command -v pod >/dev/null || brew install -q cocoapods
           pod install --silent
-      - name: Pick a simulator
-        run: |
-          UDID=$(xcrun simctl list devices available -j | jq -r '[.devices | to_entries[] | select(.key | test("iOS")) | .value[] | select(.name | test("^iPhone 1[67] Pro$"))][0].udid')
-          [ -n "$UDID" ] && [ "$UDID" != null ] || UDID=$(xcrun simctl list devices available -j | jq -r '[.devices | to_entries[] | select(.key | test("iOS")) | .value[] | select(.name | test("^iPhone"))][0].udid')
-          echo "SIM_UDID=$UDID" >> "$GITHUB_ENV"
-      - name: Build for the simulator
-        working-directory: iosApp
-        run: |
-          set -o pipefail
-          xcodebuild build-for-testing -workspace EmresApp.xcworkspace -scheme EmresApp -configuration Debug \
-            -destination "platform=iOS Simulator,id=$SIM_UDID" -derivedDataPath "$DERIVED" CODE_SIGNING_ALLOWED=NO -quiet > "$RUNNER_TEMP/sim.log" 2>&1; S=$?
-          grep -E "error:" "$RUNNER_TEMP/sim.log" | head -100; exit $S
-      - name: Tour the screens
-        working-directory: iosApp
-        continue-on-error: true
-        timeout-minutes: 30
-        run: |
-          chmod +x ci/sim-flows.sh
-          mkdir -p build/sim-flows
-          ci/sim-flows.sh "$DERIVED/Build/Products/Debug-iphonesimulator/EmresApp.app" build/sim-flows > build/sim-flows/log.txt 2>&1
-      - name: Tests
-        working-directory: iosApp
-        continue-on-error: true
-        timeout-minutes: 25
-        run: |
-          xcodebuild test-without-building -workspace EmresApp.xcworkspace -scheme EmresApp \
-            -destination "platform=iOS Simulator,id=$SIM_UDID" -derivedDataPath "$DERIVED" CODE_SIGNING_ALLOWED=NO > "$RUNNER_TEMP/test.log" 2>&1; S=$?
-          grep -E "Executed [0-9]+ test|error: -\[" "$RUNNER_TEMP/test.log" | head -60; exit $S
       - name: Build for a device (unsigned)
-        if: always()
         working-directory: iosApp
         run: |
           xcodebuild build -workspace EmresApp.xcworkspace -scheme EmresApp -configuration Release \
             -destination 'generic/platform=iOS' -derivedDataPath "$DERIVED" CODE_SIGNING_ALLOWED=NO -quiet > "$RUNNER_TEMP/dev.log" 2>&1; S=$?
-          grep -E "error:" "$RUNNER_TEMP/dev.log" | head -100; exit $S
+          grep -E "error:|Undefined|ld: [^w]" "$RUNNER_TEMP/dev.log" | head -100; exit $S
       - name: Encrypt the pictures
         if: always()
         working-directory: iosApp
@@ -108,6 +185,6 @@ jobs:
       - uses: actions/upload-artifact@v4
         if: always()
         with:
-          name: ekran
+          name: cihaz
           path: iosApp/ekran.enc
           retention-days: 3
