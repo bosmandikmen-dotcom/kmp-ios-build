@@ -58,7 +58,9 @@ jobs:
           SECILEN: ${{ inputs.tests }}
         run: |
           A=(); for t in $SECILEN; do A+=(--tests "$t"); done
-          ./gradlew --no-daemon :app:testDebugUnitTest "-PdesignShots=$GITHUB_WORKSPACE/app/build/shots" "${A[@]}" > gradle.log 2>&1; S=$?
+          # Compile first, in its own process: the compiler's memory is given back before the tests draw.
+          ./gradlew --no-daemon :app:compileDebugUnitTestKotlin > gradle.log 2>&1 || { grep -E "^e: " gradle.log | head -50; exit 1; }
+          ./gradlew --no-daemon :app:testDebugUnitTest "-PdesignShots=$GITHUB_WORKSPACE/app/build/shots" "${A[@]}" -Dorg.gradle.jvmargs=-Xmx3g > gradle.log 2>&1; S=$?
           grep -E "^e: |FAILED|tests completed|BUILD|What went wrong" -A2 gradle.log | sed -E 's#file:///home/runner/work/[^/]+/[^/]+/##' | head -150
           exit $S
       - name: Encrypt
